@@ -8,7 +8,7 @@ plugins {
 }
 
 group = "io.github.spechurkin.ldbeditor"
-version = "1.1.1a"
+version = providers.gradleProperty("releaseVersion").getOrElse("1.0.0")
 
 java {
     toolchain {

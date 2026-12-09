@@ -4,7 +4,7 @@
 
 Release `v1.1.1a` provides ZIP distributions for Windows x64, Linux x64 and ARM64, and macOS x64 and ARM64. Each archive contains the application, its dependencies, and the platform's native LevelDB library. A 64-bit Java 25 runtime for the same architecture must be installed separately. Extract the archive and run `bin/ldb-editor.bat` on Windows or `bin/ldb-editor` on Linux and macOS. On Windows ARM64, use the Windows x64 archive with an x64 Java 25 runtime under Windows emulation: the official JavaFX 25 artifacts do not provide Windows ARM64 binaries.
 
-The tag-triggered GitHub Actions workflow runs tests and builds each distribution on its target platform, then publishes the archives and SHA-256 checksums. The repository must have access to the `multileveldb` GitHub package; when its default `GITHUB_TOKEN` lacks access, configure a `GPR_TOKEN` Actions secret with permission to read the package. Runner availability depends on the repository's GitHub plan.
+The tag-triggered GitHub Actions workflow accepts tags such as `v1.1.1a`, builds the Java binding from the `leveldb-lib` v1.0.0 source, runs tests and builds each distribution on its target platform, then publishes the archives and SHA-256 checksums. Runner availability depends on the repository's GitHub plan.
 
 Desktop LevelDB editor built with Java 25, JavaFX 25, and `io.github.spechurkin:multileveldb:1.0.0`.
 
