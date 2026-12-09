@@ -1,68 +1,68 @@
 # LDB Editor
 
-## Release downloads
+LDB Editor is a desktop app for exploring and editing LevelDB databases. It gives you a table to work with, a way to inspect binary keys and values, and a chance to review changes before writing them to disk.
 
-Release `v1.1.1a` provides ZIP distributions for Windows x64, Linux x64 and ARM64, and macOS x64 and ARM64. Each archive contains the application, its dependencies, and the platform's native LevelDB library. A 64-bit Java 25 runtime for the same architecture must be installed separately. Extract the archive and run `bin/ldb-editor.bat` on Windows or `bin/ldb-editor` on Linux and macOS. On Windows ARM64, use the Windows x64 archive with an x64 Java 25 runtime under Windows emulation: the official JavaFX 25 artifacts do not provide Windows ARM64 binaries.
+It's built with Java 25, JavaFX 25, and [multileveldb](https://github.com/spechurkin/leveldb-lib).
 
-The tag-triggered GitHub Actions workflow accepts tags such as `v1.1.1a`, builds the Java binding from the `leveldb-lib` v1.0.0 source, runs tests and builds each distribution on its target platform, then publishes the archives and SHA-256 checksums. Runner availability depends on the repository's GitHub plan.
+## Getting started
 
-Desktop LevelDB editor built with Java 25, JavaFX 25, and `io.github.spechurkin:multileveldb:1.0.0`.
+Download a ZIP from [Releases](https://github.com/spechurkin/ldb-editor/releases), extract it, and run:
 
-## Features
+- Windows: `bin/ldb-editor.bat`
+- Linux or macOS: `bin/ldb-editor`
 
-- **Database lifecycle**: Open existing LevelDB directories, create new databases (`SNAPPY` or `NONE` compression),
-  reload from disk, and close safely with unsaved-change prompts.
-- **Binary-safe editing & atomic writes**: Inspect and edit keys and values in UTF-8 or Hex mode, rename keys,
-  add/duplicate/delete entries, revert individual or all staged edits, and commit atomically via `Batch` (regular or
-  synchronous `WriteOptions.sync(true)`).
-- **Search & filtering**: Filter by Key, Value, or Key & Value using `Contains`, `Prefix`, `Exact`, `Regex`
-  (case-sensitive / `DOTALL`), or `Hex` byte sequence, plus match inversion and live syntax validation.
-- **Bulk editing on filtered/selected entries**:
-    - Replace in value / key (literal or Regex with `$1`/`$2` capture groups)
-    - Set value (UTF-8 or Hex), prepend/append prefix/suffix to key or value, or bulk delete
-    - Live dry-run preview table with key collision detection and binary-entry protection
-    - Stage changes for review or write directly to LevelDB in an atomic batch
-- **Localization**: Runtime Russian (`ru`) and English (`en`) UI via `ResourceBundle`.
+You'll need a 64-bit Java 25 runtime matching the archive's architecture. The archive includes the application, its dependencies, and the native LevelDB library; Java is installed separately.
 
-## Prerequisites & Dependency Resolution
+There are builds for Windows x64, Linux x64 and ARM64, and macOS x64 and ARM64. On Windows ARM64, use the x64 archive and an x64 Java 25 runtime under emulation: JavaFX 25 does not provide official Windows ARM64 binaries.
 
-- JDK 25 (64-bit)
-- `io.github.spechurkin:multileveldb:1.0.0` resolved from:
-    - **GitHub Packages** (`https://maven.pkg.github.com/spechurkin/leveldb-lib`) when `gpr.user`/`gpr.key` Gradle
-      properties or `GITHUB_ACTOR`/`GITHUB_TOKEN` env vars are set
-    - **Local Maven repository** (`~/.m2`) as fallback
+## What you can do
 
-Example `~/.gradle/gradle.properties` for GitHub Packages:
+- Open an existing database or create one with SNAPPY or no compression. Reload it from disk when needed.
+- View and edit keys and values as UTF-8 text or hex bytes. Add, duplicate, rename, and delete entries, then review or revert staged changes before saving. Writes are committed as an atomic batch, with an optional synchronous write.
+- Search keys, values, or both using contains, prefix, exact, regular expression, or hex-byte matching. You can invert matches and adjust regex case sensitivity and DOTALL mode.
+- Edit selected or filtered entries in bulk: replace text (including regex capture groups), set values, add prefixes or suffixes, or delete entries. Preview the results and key collisions before staging changes or writing them directly as an atomic batch. The preview also protects binary entries from unsuitable text operations.
+- Switch between English and Russian in the app.
+
+## Building from source
+
+You'll need a 64-bit JDK 25. Gradle looks for `io.github.spechurkin:multileveldb:1.0.0` in your local Maven repository first. It can also use GitHub Packages if you provide credentials, for example in `~/.gradle/gradle.properties`:
 
 ```properties
 gpr.user=YOUR_GITHUB_USERNAME
 gpr.key=YOUR_GITHUB_TOKEN_WITH_READ_PACKAGES
 ```
 
-## Native Library (`multileveldb`)
+Alternatively, set `GITHUB_ACTOR` and `GITHUB_TOKEN` environment variables. Gradle also checks Maven Central.
 
-`build.gradle.kts` automatically downloads and SHA-256-verifies the official `v1.0.0` native archive for your
-OS/architecture (`win32-x64`, `win32-arm64`, `linux-x64`, `linux-arm64`, `darwin-x64`, `darwin-arm64`)
-from [GitHub Releases](https://github.com/spechurkin/leveldb-lib/releases/tag/v1.0.0) via the `fetchNativeLib` task,
-wires it into `run` and `test`, and bundles it (with BSD notices) into `installDist` under `native/`.
-
-Lookup priority at runtime:
-
-1. JVM property `-Dmultileveldb.library=<path>`
-2. Environment variable `MULTILEVELDB_LIBRARY`
-3. In-app saved setting (**Settings -> Native Library (multileveldb)...**)
-4. Bundled distribution library (`native/multileveldb.dll` / `libmultileveldb.so` / `libmultileveldb.dylib`)
-5. System `PATH` / JNA search path
-
-## Build & Run
+On Windows, run:
 
 ```powershell
-# Run all tests (including real LevelDB integration tests)
+# Run the tests, including LevelDB integration tests
 .\gradlew.bat test
 
-# Launch the application
+# Start the app
 .\gradlew.bat run
 
-# Build standalone distribution with bundled native library under build\install\ldb-editor
+# Create a distribution in build\install\ldb-editor
 .\gradlew.bat installDist
 ```
+
+On Linux and macOS, use `./gradlew` with the same tasks.
+
+## Native library
+
+For `run`, `test`, and distributions, Gradle downloads the native library for your platform from the [multileveldb v1.0.0 release](https://github.com/spechurkin/leveldb-lib/releases/tag/v1.0.0), verifies the archive's SHA-256 checksum, and places the library in `build/native`. Distributions include it in their `native/` directory, along with license notices.
+
+At startup, the app looks for the library in this order:
+
+1. The `multileveldb.library` JVM property.
+2. The `MULTILEVELDB_LIBRARY` environment variable.
+3. The path saved under **Settings → Native Library (multileveldb)...**.
+4. The bundled library.
+5. The system library search path.
+
+When running through Gradle, `run` and `test` use the downloaded library by default unless a JVM property or environment variable specifies another path.
+
+## Releases
+
+Pushing a version tag such as `v1.1.1a` starts the release workflow. It builds the Java binding from the `leveldb-lib` v1.0.0 source, runs the tests and builds each distribution on its target platform, then publishes the ZIP files and SHA-256 checksums. Runner availability depends on the repository's GitHub plan.
