@@ -1,0 +1,398 @@
+name: Native builds
+
+on:
+  push:
+    branches:
+      - '**'
+    tags:
+      - 'v*.*.*'
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+permissions:
+  contents: read
+
+jobs:
+  Validation:
+    name: Validation
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      is_release: ${{ steps.tag.outputs.is_release }}
+      tag: ${{ steps.tag.outputs.tag }}
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: ${{ github.ref_type == 'tag' && 0 || 1 }}
+
+      - name: Validate project metadata and i18n keys
+        id: meta
+        run: |
+          python3 - <<'PY'
+          import os
+          import pathlib
+          import re
+          import sys
+
+          gradle_text = pathlib.Path("build.gradle.kts").read_text(encoding="utf-8")
+          match = re.search(
+              r'version\s*=\s*providers\.gradleProperty\("releaseVersion"\)\.getOrElse\("([^"]+)"\)',
+              gradle_text,
+          )
+          if not match:
+              sys.exit("::error::Missing releaseVersion default in build.gradle.kts")
+          version = match.group(1).strip()
+          if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+              sys.exit(f"::error::build.gradle.kts version must match MAJOR.MINOR.PATCH, got: {version}")
+
+          res_dir = pathlib.Path("src/main/resources/io/github/spechurkin/ldbeditor/i18n")
+          def read_entries(path: pathlib.Path) -> dict[str, str]:
+              entries = {}
+              for line in path.read_text(encoding="utf-8").splitlines():
+                  stripped = line.strip()
+                  if not stripped or stripped.startswith(("#", "!")):
+                      continue
+                  if "=" in stripped:
+                      key, val = stripped.split("=", 1)
+                      entries[key.strip()] = val.strip()
+              return entries
+
+          en = read_entries(res_dir / "messages_en.properties")
+          ru = read_entries(res_dir / "messages_ru.properties")
+          if en.keys() != ru.keys():
+              en_only = sorted(en.keys() - ru.keys())
+              ru_only = sorted(ru.keys() - en.keys())
+              sys.exit(f"::error::i18n key mismatch (en_only={en_only}, ru_only={ru_only})")
+
+          placeholder_re = re.compile(r"\{(\d+)\}")
+          for key in sorted(en.keys()):
+              en_ph = set(placeholder_re.findall(en[key]))
+              ru_ph = set(placeholder_re.findall(ru[key]))
+              if en_ph != ru_ph:
+                  sys.exit(f"::error::i18n placeholder mismatch for {key}: en={sorted(en_ph)}, ru={sorted(ru_ph)}")
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"version={version}\n")
+          print(f"Validated version={version}, i18n_keys={len(en)}")
+          PY
+
+      - name: Validate release tag
+        id: tag
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          REF: ${{ github.ref }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          APP_VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT_NAME" != "push" || "$REF_TYPE" != "tag" ]]; then
+            echo "is_release=false" >> "$GITHUB_OUTPUT"
+            echo "tag=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [[ ! "$REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Release tag must strictly match vMAJOR.MINOR.PATCH, got: $REF_NAME"
+            exit 1
+          fi
+
+          if [[ "$DEFAULT_BRANCH" != "main" && "$DEFAULT_BRANCH" != "master" ]]; then
+            echo "::error::Default branch must be main or master, got: $DEFAULT_BRANCH"
+            exit 1
+          fi
+
+          git fetch --no-tags origin "+refs/heads/${DEFAULT_BRANCH}:refs/remotes/origin/${DEFAULT_BRANCH}"
+          tag_commit="$(git rev-parse "${REF}^{commit}")"
+          if ! git merge-base --is-ancestor "$tag_commit" "refs/remotes/origin/${DEFAULT_BRANCH}"; then
+            echo "::error::Tag ${REF_NAME} (${tag_commit}) is not reachable from origin/${DEFAULT_BRANCH}"
+            exit 1
+          fi
+
+          if [[ "${REF_NAME#v}" != "$APP_VERSION" ]]; then
+            echo "::error::Tag version (${REF_NAME#v}) does not match build.gradle.kts version (${APP_VERSION})"
+            exit 1
+          fi
+
+          echo "is_release=true" >> "$GITHUB_OUTPUT"
+          echo "tag=${REF_NAME}" >> "$GITHUB_OUTPUT"
+
+  Tests:
+    name: Tests
+    needs: [ Validation ]
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Check out leveldb-lib
+        uses: actions/checkout@v7
+        with:
+          repository: spechurkin/leveldb-lib
+          ref: v1.0.0
+          path: .leveldb-lib
+
+      - name: Set up JDK 25
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: gradle
+
+      - name: Build Java binding
+        run: bash ./gradlew --no-daemon -p .leveldb-lib/bindings/jvm publishToMavenLocal
+
+      - name: Run tests
+        run: bash ./gradlew --no-daemon test
+
+  Windows:
+    name: ${{ matrix.name }}
+    needs: [ Tests ]
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows x64
+            os: windows-latest
+            artifact-name: ldb-editor-windows-x64
+            artifact-path: |
+              build/dist/*.exe
+              build/dist/*-windows.zip
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Check out leveldb-lib
+        uses: actions/checkout@v7
+        with:
+          repository: spechurkin/leveldb-lib
+          ref: v1.0.0
+          path: .leveldb-lib
+
+      - name: Set up JDK 25
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: gradle
+
+      - name: Configure Windows WiX
+        shell: pwsh
+        run: |
+          if (Get-Command wix.exe -ErrorAction SilentlyContinue)
+          {
+              return
+          }
+          $wix3 = Get-ChildItem "${env:ProgramFiles(x86)}\WiX Toolset*\bin\candle.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($wix3)
+          {
+              $wix3.DirectoryName | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+              return
+          }
+          $wix4 = Get-ChildItem "$env:USERPROFILE\.dotnet\tools\wix.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($wix4)
+          {
+              $wix4.DirectoryName | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+              return
+          }
+          throw 'WiX Toolset (3 or 4/5) was not found'
+
+      - name: Build Java binding
+        shell: pwsh
+        run: .\gradlew.bat --no-daemon -p .leveldb-lib/bindings/jvm publishToMavenLocal
+
+      - name: Build Windows installer and portable archive
+        shell: pwsh
+        run: .\gradlew.bat --no-daemon clean test packageNative
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.artifact-name }}
+          path: ${{ matrix.artifact-path }}
+          if-no-files-found: error
+
+  Linux:
+    name: ${{ matrix.name }}
+    needs: [ Tests ]
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Debian x64
+            os: ubuntu-latest
+            package-type: deb
+            run-tests: false
+            artifact-name: ldb-editor-linux-deb-x64
+            artifact-path: build/dist/*.deb
+          - name: RPM x64
+            os: ubuntu-latest
+            package-type: rpm
+            run-tests: false
+            artifact-name: ldb-editor-linux-rpm-x64
+            artifact-path: build/dist/*.rpm
+          - name: Debian ARM64
+            os: ubuntu-24.04-arm
+            package-type: deb
+            run-tests: true
+            artifact-name: ldb-editor-linux-deb-arm64
+            artifact-path: build/dist/*.deb
+          - name: RPM ARM64
+            os: ubuntu-24.04-arm
+            package-type: rpm
+            run-tests: false
+            artifact-name: ldb-editor-linux-rpm-arm64
+            artifact-path: build/dist/*.rpm
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Check out leveldb-lib
+        uses: actions/checkout@v7
+        with:
+          repository: spechurkin/leveldb-lib
+          ref: v1.0.0
+          path: .leveldb-lib
+
+      - name: Set up JDK 25
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: gradle
+
+      - name: Install Linux packaging tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes fakeroot rpm
+
+      - name: Build Java binding
+        run: bash ./gradlew --no-daemon -p .leveldb-lib/bindings/jvm publishToMavenLocal
+
+      - name: Build Linux package
+        env:
+          PACKAGE_TYPE: ${{ matrix.package-type }}
+          RUN_TESTS: ${{ matrix.run-tests }}
+        run: |
+          set -euo pipefail
+          tasks=(clean)
+          if [[ "$RUN_TESTS" == "true" ]]; then
+            tasks+=(test)
+          fi
+          tasks+=(packageNative)
+          bash ./gradlew --no-daemon "${tasks[@]}" "-PjpackageType=${PACKAGE_TYPE}"
+
+      - name: Upload Linux package
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.artifact-name }}
+          path: ${{ matrix.artifact-path }}
+          if-no-files-found: error
+
+  macOS:
+    name: ${{ matrix.name }}
+    needs: [ Validation, Tests ]
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS ARM64
+            os: macos-latest
+            artifact-name: ldb-editor-macos-arm64
+            artifact-path: build/dist/*.dmg
+          - name: macOS x64
+            os: macos-15-intel
+            artifact-name: ldb-editor-macos-x64
+            artifact-path: build/dist/*.dmg
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Check out leveldb-lib
+        uses: actions/checkout@v7
+        with:
+          repository: spechurkin/leveldb-lib
+          ref: v1.0.0
+          path: .leveldb-lib
+
+      - name: Set up JDK 25
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: gradle
+
+      - name: Build Java binding
+        run: bash ./gradlew --no-daemon -p .leveldb-lib/bindings/jvm publishToMavenLocal
+
+      - name: Build macOS DMG
+        run: bash ./gradlew --no-daemon clean test packageNative
+
+      - name: Upload macOS DMG
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.artifact-name }}
+          path: ${{ matrix.artifact-path }}
+          if-no-files-found: error
+
+  Release:
+    name: Release
+    needs: [ Validation, Windows, Linux, macOS ]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    if: ${{ github.event_name == 'push' && github.ref_type == 'tag' && needs.Validation.outputs.is_release == 'true' }}
+
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v8
+        with:
+          path: dist
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.Validation.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Invalid release tag: $TAG"
+            exit 1
+          fi
+          mkdir -p release-assets
+          while IFS= read -r -d '' file; do
+            base="$(basename "$file")"
+            if [[ -e "release-assets/$base" ]]; then
+              echo "::error::Duplicate release asset name: $base"
+              exit 1
+            fi
+            cp "$file" "release-assets/$base"
+          done < <(find dist -type f -print0)
+          shopt -s nullglob
+          assets=(release-assets/*)
+          if (( ${#assets[@]} == 0 )); then
+            echo "::error::No release assets found"
+            exit 1
+          fi
+          (cd release-assets && sha256sum * > ../SHA256SUMS.txt)
+          mv SHA256SUMS.txt release-assets/SHA256SUMS.txt
+          assets=(release-assets/*)
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber "${assets[@]}"
+          else
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --title "Release ${TAG#v}" --generate-notes "${assets[@]}"
+          fi

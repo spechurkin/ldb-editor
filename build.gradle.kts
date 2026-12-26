@@ -184,6 +184,199 @@ distributions {
     }
 }
 
+val appName = "LDB Editor"
+val appVendor = "Svyat"
+val appDescription = "Desktop LevelDB database explorer and editor"
+val macPackageIdentifier = "io.github.spechurkin.ldbeditor"
+val winUpgradeUuid = "a6e39b1e-5a8b-4a7d-9f31-42c2a1b4e8d1"
+val isWindows = osName.contains("win")
+val isMac = osName.contains("mac")
+val isLinux = osName.contains("linux")
+val jpackageType = providers.gradleProperty("jpackageType")
+val jpackageInputDir = layout.buildDirectory.dir("jpackage-input")
+val jpackageOutputDir = layout.buildDirectory.dir("dist")
+val jdk25Launcher = javaToolchains.launcherFor {
+    languageVersion.set(JavaLanguageVersion.of(25))
+}
+
+fun jpackageExecutable(): String {
+    val exeName = if (isWindows) "jpackage.exe" else "jpackage"
+    return jdk25Launcher.get().metadata.installationPath.file("bin/$exeName").asFile.absolutePath
+}
+
+fun clearReadOnlyAndDelete(target: java.io.File) {
+    if (!target.exists()) return
+    target.walkBottomUp().forEach { it.setWritable(true) }
+    if (!target.deleteRecursively()) {
+        throw GradleException("Failed to delete $target")
+    }
+}
+
+val prepareJpackageInput = tasks.register<Sync>("prepareJpackageInput") {
+    dependsOn(tasks.jar, fetchNativeLib)
+    into(jpackageInputDir)
+    from(tasks.jar)
+    from(configurations.runtimeClasspath)
+    from(nativeDir) {
+        into("native")
+    }
+}
+
+val packageAppImage = tasks.register<Exec>("packageAppImage") {
+    dependsOn(prepareJpackageInput)
+    val inputDir = jpackageInputDir
+    val outputDir = jpackageOutputDir
+    val mainJarName = tasks.jar.flatMap { it.archiveFileName }
+    val appVersion = project.version.toString()
+    val mainClassName = application.mainClass
+
+    doFirst {
+        val distDir = outputDir.get().asFile
+        distDir.mkdirs()
+        clearReadOnlyAndDelete(distDir.resolve(appName))
+
+        executable = jpackageExecutable()
+        val argsList = mutableListOf(
+            "--type", "app-image",
+            "--name", appName,
+            "--app-version", appVersion,
+            "--vendor", appVendor,
+            "--description", appDescription,
+            "--input", inputDir.get().asFile.absolutePath,
+            "--dest", distDir.absolutePath,
+            "--main-jar", mainJarName.get(),
+            "--main-class", mainClassName.get(),
+            "--java-options", "-Dfile.encoding=UTF-8",
+            "--java-options", "--enable-native-access=ALL-UNNAMED"
+        )
+        if (isMac) {
+            argsList.addAll(listOf("--mac-package-identifier", macPackageIdentifier))
+        }
+        args = argsList
+    }
+    doLast {
+        if (isWindows) {
+            val exe = outputDir.get().asFile.resolve(appName).resolve("$appName.exe")
+            if (exe.exists()) exe.setWritable(true)
+        }
+    }
+}
+
+val packageWindowsZip = tasks.register<Zip>("packageWindowsZip") {
+    dependsOn(packageAppImage)
+    archiveBaseName.set(appName)
+    archiveVersion.set(project.version.toString())
+    archiveClassifier.set("windows")
+    destinationDirectory.set(jpackageOutputDir)
+    from(jpackageOutputDir.map { it.dir(appName) }) {
+        into(appName)
+    }
+}
+
+val packageWindowsInstaller = tasks.register<Exec>("packageWindowsInstaller") {
+    dependsOn(packageAppImage)
+    mustRunAfter(packageWindowsZip)
+    val outputDir = jpackageOutputDir
+    val appVersion = project.version.toString()
+
+    doFirst {
+        val distDir = outputDir.get().asFile
+        distDir.listFiles { f -> f.isFile && f.extension.equals("exe", ignoreCase = true) }
+            ?.forEach { clearReadOnlyAndDelete(it) }
+
+        executable = jpackageExecutable()
+        args = listOf(
+            "--type", "exe",
+            "--app-image", distDir.resolve(appName).absolutePath,
+            "--name", appName,
+            "--app-version", appVersion,
+            "--vendor", appVendor,
+            "--description", appDescription,
+            "--dest", distDir.absolutePath,
+            "--win-per-user-install",
+            "--win-dir-chooser",
+            "--win-menu",
+            "--win-menu-group", appName,
+            "--win-shortcut",
+            "--win-upgrade-uuid", winUpgradeUuid
+        )
+    }
+}
+
+val packagePlatformBundle = tasks.register<Exec>("packagePlatformBundle") {
+    dependsOn(prepareJpackageInput)
+    val inputDir = jpackageInputDir
+    val outputDir = jpackageOutputDir
+    val mainJarName = tasks.jar.flatMap { it.archiveFileName }
+    val appVersion = project.version.toString()
+    val mainClassName = application.mainClass
+    val requestedType = jpackageType
+    val pkgName = project.name
+    val archSuffix = if (isArm64) "arm64" else "x64"
+
+    doFirst {
+        val distDir = outputDir.get().asFile
+        clearReadOnlyAndDelete(distDir)
+        distDir.mkdirs()
+
+        val type = when {
+            isLinux -> requestedType.getOrElse("deb")
+            isMac -> "dmg"
+            else -> throw GradleException("packagePlatformBundle is only used on Linux and macOS")
+        }
+        val effectiveName = if (isLinux) pkgName else appName
+
+        executable = jpackageExecutable()
+        val argsList = mutableListOf(
+            "--type", type,
+            "--name", effectiveName,
+            "--app-version", appVersion,
+            "--vendor", appVendor,
+            "--description", appDescription,
+            "--input", inputDir.get().asFile.absolutePath,
+            "--dest", distDir.absolutePath,
+            "--main-jar", mainJarName.get(),
+            "--main-class", mainClassName.get(),
+            "--java-options", "-Dfile.encoding=UTF-8",
+            "--java-options", "--enable-native-access=ALL-UNNAMED"
+        )
+        if (isLinux) {
+            argsList.addAll(
+                listOf(
+                    "--linux-menu-group", "Development;Utility;",
+                    "--linux-shortcut"
+                )
+            )
+        } else if (isMac) {
+            argsList.addAll(listOf("--mac-package-identifier", macPackageIdentifier))
+        }
+        args = argsList
+    }
+    doLast {
+        if (isMac) {
+            val distDir = outputDir.get().asFile
+            val defaultDmg = distDir.resolve("$appName-$appVersion.dmg")
+            val archDmg = distDir.resolve("$appName-$appVersion-macos-$archSuffix.dmg")
+            if (defaultDmg.exists()) {
+                if (archDmg.exists()) archDmg.delete()
+                if (!defaultDmg.renameTo(archDmg)) {
+                    throw GradleException("Failed to rename $defaultDmg to $archDmg")
+                }
+            }
+        }
+    }
+}
+
+tasks.register("packageNative") {
+    description = "Builds native jpackage bundles/installers for the current platform."
+    group = "distribution"
+    when {
+        isWindows -> dependsOn(packageWindowsZip, packageWindowsInstaller)
+        isLinux || isMac -> dependsOn(packagePlatformBundle)
+        else -> throw GradleException("Unsupported OS for native packaging: $osName")
+    }
+}
+
 tasks.withType<JavaCompile>().configureEach {
     options.encoding = "UTF-8"
     options.release.set(25)

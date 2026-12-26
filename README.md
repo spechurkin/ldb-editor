@@ -6,14 +6,13 @@ It's built with Java 25, JavaFX 25, and [multileveldb](https://github.com/spechu
 
 ## Getting started
 
-Download a ZIP from [Releases](https://github.com/spechurkin/ldb-editor/releases), extract it, and run:
+Download the package for your platform from [Releases](https://github.com/spechurkin/ldb-editor/releases):
 
-- Windows: `bin/ldb-editor.bat`
-- Linux or macOS: `bin/ldb-editor`
+- Windows x64: `LDB Editor-<version>.exe` installer or portable `LDB Editor-<version>-windows.zip` (extract and run `LDB Editor\LDB Editor.exe`)
+- Linux x64 / ARM64: `.deb` or `.rpm`
+- macOS ARM64 / x64: `.dmg`
 
-You'll need a 64-bit Java 25 runtime matching the archive's architecture. The archive includes the application, its dependencies, and the native LevelDB library; Java is installed separately.
-
-There are builds for Windows x64, Linux x64 and ARM64, and macOS x64 and ARM64. On Windows ARM64, use the x64 archive and an x64 Java 25 runtime under emulation: JavaFX 25 does not provide official Windows ARM64 binaries.
+Release packages bundle the Java 25 runtime, dependencies, and the native LevelDB library. On Windows ARM64, use the x64 package under emulation: JavaFX 25 does not provide official Windows ARM64 binaries.
 
 ## What you can do
 
@@ -45,6 +44,9 @@ On Windows, run:
 
 # Create a distribution in build\install\ldb-editor
 .\gradlew.bat installDist
+
+# Build native jpackage installer/archive in build\dist
+.\gradlew.bat packageNative
 ```
 
 On Linux and macOS, use `./gradlew` with the same tasks.
@@ -65,4 +67,6 @@ When running through Gradle, `run` and `test` use the downloaded library by defa
 
 ## Releases
 
-Pushing a version tag such as `v1.1.1a` starts the release workflow. It builds the Java binding from the `leveldb-lib` v1.0.0 source, runs the tests and builds each distribution on its target platform, then publishes the ZIP files and SHA-256 checksums. Runner availability depends on the repository's GitHub plan.
+The `native-builds.yml` workflow validates metadata and i18n keys, runs tests, and builds native `jpackage` artifacts on every branch push, pull request, manual dispatch, and version tag.
+
+Pushing a strict `vMAJOR.MINOR.PATCH` tag pointing to a commit on the default branch (`main` or `master`) and matching the default `releaseVersion` in `build.gradle.kts` publishes the artifacts and `SHA256SUMS.txt` to a GitHub Release. Runner availability depends on the repository's GitHub plan.
